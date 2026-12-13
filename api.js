@@ -211,7 +211,7 @@ async function getCourse(request, env, courseId) {
 
   const isEnrolled = user ? await enrolled(env, user.id, course.id) : false;
   const lessons = await env.DB.prepare(
-    'SELECT id, title, sort, is_free, video_key FROM lessons WHERE course_id = ? ORDER BY sort'
+    'SELECT id, title, sort, is_free, video_key, youtube_id FROM lessons WHERE course_id = ? ORDER BY sort'
   )
     .bind(course.id)
     .all();
@@ -231,7 +231,7 @@ async function getCourse(request, env, courseId) {
       id: l.id,
       title: l.title,
       is_free: !!l.is_free,
-      has_video: !!l.video_key,
+      has_video: !!(l.video_key || l.youtube_id),
       locked: !isEnrolled && !l.is_free,
     })),
     order: myOrder || null,
@@ -336,16 +336,86 @@ async function decideOrder(request, env, orderId) {
   return ok({ order: { id: orderId, status: action === 'approve' ? 'approved' : 'rejected' }, by: admin.name });
 }
 
+// ---------- إدارة الدروس والأسعار (المدرّس بس) ----------
+
+export function parseYouTubeId(input) {
+  const s = String(input || '').trim();
+  if (!s) return null;
+  if (/^[\w-]{11}$/.test(s)) return s;
+  const patterns = [
+    /(?:youtube\.com\/watch\?(?:.*&)?v=)([\w-]{11})/,
+    /(?:youtu\.be\/)([\w-]{11})/,
+    /(?:youtube\.com\/shorts\/)([\w-]{11})/,
+    /(?:youtube\.com\/embed\/)([\w-]{11})/,
+    /(?:youtube\.com\/live\/)([\w-]{11})/,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(s);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+async function addLesson(request, env) {
+  await requireAdmin(request, env);
+  const b = await readJson(request);
+  const courseId = clean(b.courseId, 40);
+  const title = clean(b.title, 120);
+  const ytId = parseYouTubeId(b.youtubeUrl);
+  if (!courseId) throw new HttpError(400, 'اختار الكورس');
+  if (title.length < 2) throw new HttpError(400, 'اكتب اسم الدرس');
+  if (!ytId) throw new HttpError(400, 'رابط يوتيوب مش مفهوم');
+
+  const course = await env.DB.prepare('SELECT id FROM courses WHERE id = ?').bind(courseId).first();
+  if (!course) throw new HttpError(404, 'الكورس مش موجود');
+
+  const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM lessons WHERE course_id = ?').bind(courseId).first();
+  const sort = Number(maxRow && maxRow.m ? maxRow.m : 0) + 10;
+  const id = 'l_' + randomHex(6);
+  await env.DB.prepare(
+    'INSERT INTO lessons (id, course_id, title, sort, video_key, youtube_id, is_free) VALUES (?,?,?,?,NULL,?,0)'
+  )
+    .bind(id, courseId, title, sort, ytId)
+    .run();
+  return ok({ lesson: { id, title, course_id: courseId, youtube_id: ytId, sort } });
+}
+
+async function deleteLesson(request, env, lessonId) {
+  await requireAdmin(request, env);
+  await env.DB.prepare('DELETE FROM lessons WHERE id = ?').bind(lessonId).run();
+  return ok({ deleted: true });
+}
+
+async function setCoursePrice(request, env, courseId) {
+  await requireAdmin(request, env);
+  const b = await readJson(request);
+  const price = b.price === null || b.price === '' ? null : Number(b.price);
+  if (price !== null && (!Number.isFinite(price) || price < 0)) throw new HttpError(400, 'السعر مش صح');
+  const cents = price === null ? null : Math.round(price * 100);
+  const currency = clean(b.currency, 3) || 'EGP';
+  await env.DB.prepare('UPDATE courses SET price_cents = ?, currency = ? WHERE id = ?').bind(cents, currency, courseId).run();
+  return ok({ course: { id: courseId, price_cents: cents, currency } });
+}
+
 // ---------- الفيديو المحمي ----------
 
 async function lessonVideo(request, env, lessonId) {
   const user = await requireUser(request, env);
-  const lesson = await env.DB.prepare('SELECT id, course_id, video_key, is_free FROM lessons WHERE id = ?').bind(lessonId).first();
+  const lesson = await env.DB.prepare('SELECT id, course_id, video_key, youtube_id, is_free FROM lessons WHERE id = ?').bind(lessonId).first();
   if (!lesson) throw new HttpError(404, 'الدرس مش موجود');
-  if (!lesson.video_key) throw new HttpError(404, 'الدرس ده لسه مفيش فيه فيديو');
 
   const allowed = lesson.is_free || (await enrolled(env, user.id, lesson.course_id));
   if (!allowed) throw new HttpError(403, 'الدرس ده للمشتركين بس');
+
+  // فيديو يوتيوب غير معلن: الرابط بيتسلّم للمشترك بس
+  if (lesson.youtube_id) {
+    return ok({
+      type: 'youtube',
+      embed: `https://www.youtube-nocookie.com/embed/${lesson.youtube_id}?rel=0&modestbranding=1&playsinline=1`,
+      watch: `https://youtu.be/${lesson.youtube_id}`,
+    });
+  }
+  if (!lesson.video_key) throw new HttpError(404, 'الدرس ده لسه مفيش فيه فيديو');
 
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 4; // الرابط بيصلح 4 ساعات
   const token = await signToken(env.MEDIA_SECRET, `${lesson.id}:${exp}`);
@@ -415,6 +485,9 @@ export async function handle(request, env) {
     if ((m = path.match(/^\/api\/orders\/([\w-]+)\/proof$/)) && method === 'GET') return await getProof(request, env, m[1]);
     if ((m = path.match(/^\/api\/orders\/([\w-]+)\/decision$/)) && method === 'POST') return await decideOrder(request, env, m[1]);
     if ((m = path.match(/^\/api\/lessons\/([\w-]+)\/video$/)) && method === 'GET') return await lessonVideo(request, env, m[1]);
+    if (path === '/api/admin/lessons' && method === 'POST') return await addLesson(request, env);
+    if ((m = path.match(/^\/api\/admin\/lessons\/([\w-]+)\/delete$/)) && method === 'POST') return await deleteLesson(request, env, m[1]);
+    if ((m = path.match(/^\/api\/admin\/courses\/([\w-]+)\/price$/)) && method === 'POST') return await setCoursePrice(request, env, m[1]);
     if ((m = path.match(/^\/media\/([\w-]+)$/)) && method === 'GET') return await serveMedia(request, env, m[1], url);
     return fail('المسار ده مش موجود', 404);
   } catch (e) {
