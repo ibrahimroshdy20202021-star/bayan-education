@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS lessons (
   title TEXT NOT NULL,
   sort INTEGER NOT NULL DEFAULT 0,
   video_key TEXT,
+  youtube_id TEXT,
   is_free INTEGER NOT NULL DEFAULT 0
 );
 
