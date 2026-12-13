@@ -1,0 +1,23 @@
+name = "bayan-education-api"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# قاعدة البيانات: wrangler d1 create bayan-education
+[[d1_databases]]
+binding = "DB"
+database_name = "bayan-education"
+database_id = "PUT_D1_ID_HERE"
+
+# مخزن الفيديو: wrangler r2 bucket create bayan-videos
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "bayan-videos"
+
+[vars]
+CURRENCY = "EGP"
+CONTACT_WHATSAPP = ""
+# أرقام الدفع بتتحط هنا بعد ما إبراهيم يبعتها:
+VODAFONE_NUMBER = ""
+INSTAPAY_NAME = ""
+
+# MEDIA_SECRET بيتحط كسر: wrangler secret put MEDIA_SECRET
