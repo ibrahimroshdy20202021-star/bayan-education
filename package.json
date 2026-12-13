@@ -1,0 +1,11 @@
+{
+  "name": "bayan-education",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node dev.js",
+    "d1:init": "wrangler d1 execute bayan-education --file=./schema.sql --remote",
+    "deploy:api": "wrangler deploy"
+  }
+}
