@@ -377,7 +377,11 @@ async function playLesson(lessonId, locked) {
   slot.innerHTML = '<div class="loading" style="padding:16px 0">بنجهّز الفيديو…</div>';
   try {
     const d = await api(`/api/lessons/${encodeURIComponent(lessonId)}/video`);
-    slot.innerHTML = `<video controls playsinline controlsList="nodownload" oncontextmenu="return false" src="${esc(d.url)}"></video>`;
+    if (d.type === 'youtube') {
+      slot.innerHTML = `<div class="video-frame"><iframe src="${esc(d.embed)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>`;
+    } else {
+      slot.innerHTML = `<video controls playsinline controlsList="nodownload" oncontextmenu="return false" src="${esc(d.url)}"></video>`;
+    }
     slot.scrollIntoView({ behavior: 'smooth', block: 'center' });
   } catch (e) {
     slot.innerHTML = `<div class="notice notice-red">${esc(e.message)}</div>`;
@@ -637,6 +641,7 @@ async function renderAdmin() {
   }
   const orders = d.orders || [];
   const counts = d.counts || {};
+  const courses = (await api('/api/courses')).courses || [];
 
   appEl.innerHTML = `
     <div class="section-head" style="margin-top:0">
@@ -652,7 +657,32 @@ async function renderAdmin() {
       orders.length
         ? orders.map(orderCard).join('')
         : '<div class="empty">مفيش طلبات لسه.</div>'
-    }`;
+    }
+
+    <div class="panel" id="manager">
+      <h2>الدروس والأسعار</h2>
+      <div class="field">
+        <label for="course-select">الكورس</label>
+        <select id="course-select">
+          ${courses.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join('')}
+        </select>
+      </div>
+      <div id="course-manager"></div>
+      <h2 style="margin-top:22px">أضف درس</h2>
+      <form id="lesson-form">
+        <div class="form-grid">
+          <div class="field">
+            <label for="lesson-title">اسم الدرس</label>
+            <input id="lesson-title" type="text" placeholder="مثال: الدرس الأول — المفعول به" required>
+          </div>
+          <div class="field">
+            <label for="lesson-url">رابط اليوتيوب (غير معلن)</label>
+            <input id="lesson-url" type="text" placeholder="https://youtu.be/..." required>
+          </div>
+        </div>
+        <button class="btn btn-primary" type="submit" id="lesson-btn">أضف الدرس</button>
+      </form>
+    </div>`;
 
   document.getElementById('refresh').addEventListener('click', renderAdmin);
 
@@ -662,6 +692,104 @@ async function renderAdmin() {
       lightbox.hidden = false;
     });
   });
+
+  const select = document.getElementById('course-select');
+  const manager = document.getElementById('course-manager');
+  let currentCourse = courses[0] ? courses[0].id : null;
+
+  async function loadManager() {
+    if (!currentCourse) {
+      manager.innerHTML = '<div class="empty">مفيش كورسات.</div>';
+      return;
+    }
+    manager.innerHTML = '<div class="loading" style="padding:12px 0">بنجيب الدروس…</div>';
+    const dd = await api('/api/courses/' + encodeURIComponent(currentCourse));
+    const c = dd.course;
+    const price = c.price_cents == null ? '' : (c.price_cents / 100);
+    manager.innerHTML = `
+      <div class="field">
+        <label for="price-input">سعر الكورس (${esc(c.currency || 'EGP')})</label>
+        <div style="display:flex;gap:8px">
+          <input id="price-input" type="number" min="0" step="1" value="${price}" placeholder="مثال: 500">
+          <button class="btn btn-ghost" type="button" id="save-price">حفظ</button>
+        </div>
+      </div>
+      <div style="margin-top:6px">
+        ${
+          dd.lessons.length
+            ? dd.lessons
+                .map(
+                  (l, i) => `<div class="lesson">
+                    <div class="lesson-num">${i + 1}</div>
+                    <div class="lesson-title">${esc(l.title)}</div>
+                    <button class="btn btn-no btn-sm" type="button" data-del="${esc(l.id)}">مسح</button>
+                  </div>`
+                )
+                .join('')
+            : '<div class="empty">مفيش دروس في الكورس ده لسه.</div>'
+        }
+      </div>`;
+
+    const saveBtn = document.getElementById('save-price');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        const val = document.getElementById('price-input').value;
+        try {
+          await api(`/api/admin/courses/${encodeURIComponent(currentCourse)}/price`, { body: { price: val === '' ? null : Number(val) } });
+          toast('السعر اتحفظ');
+          loadManager();
+        } catch (e) {
+          toast(e.message, true);
+        }
+      });
+    }
+    manager.querySelectorAll('[data-del]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!confirm('تمسح الدرس ده؟')) return;
+        try {
+          await api(`/api/admin/lessons/${encodeURIComponent(b.dataset.del)}/delete`, { body: {} });
+          toast('الدرس اتمسح');
+          loadManager();
+        } catch (e) {
+          toast(e.message, true);
+        }
+      });
+    });
+  }
+
+  if (select) {
+    select.addEventListener('change', () => {
+      currentCourse = select.value;
+      loadManager();
+    });
+    loadManager();
+  }
+
+  const lessonForm = document.getElementById('lesson-form');
+  if (lessonForm) {
+    lessonForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('lesson-btn');
+      btn.disabled = true;
+      btn.textContent = 'بنضيف…';
+      try {
+        await api('/api/admin/lessons', {
+          body: {
+            courseId: currentCourse,
+            title: document.getElementById('lesson-title').value,
+            youtubeUrl: document.getElementById('lesson-url').value,
+          },
+        });
+        toast('الدرس اتضاف');
+        lessonForm.reset();
+        loadManager();
+      } catch (err) {
+        toast(err.message, true);
+      }
+      btn.disabled = false;
+      btn.textContent = 'أضف الدرس';
+    });
+  }
 
   appEl.querySelectorAll('[data-decide]').forEach((btn) => {
     btn.addEventListener('click', async () => {
